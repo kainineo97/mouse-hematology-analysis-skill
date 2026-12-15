@@ -1,4 +1,4 @@
 interface:
   display_name: "Mouse Hematology Analysis"
-  short_description: "Analyze mouse CBC data with configurable Prism group order"
-  default_prompt: "Use $mouse-hematology-analysis to analyze my mouse CBC exports across timepoints and arrange the GraphPad groups in my requested left-to-right order."
+  short_description: "小鼠血常规预检与双表导出，支持石墨纯值直贴和 GraphPad Prism 自动成图"
+  default_prompt: "请用 $mouse-hematology-analysis 预检小鼠血常规数据，确认异常和稀释倍数后导出公式主表、石墨纯值版和 Prism 粘贴表，待我审核后用本机 GraphPad Prism 自动成图并逐格核验工程。"

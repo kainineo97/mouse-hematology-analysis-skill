@@ -6,6 +6,7 @@ from __future__ import annotations
 import csv
 import json
 import shutil
+import tempfile
 import unittest
 import uuid
 from contextlib import contextmanager
@@ -27,7 +28,7 @@ from analyze_hematology import (
 from init_project import main as init_project_main
 
 
-TEST_TEMP_ROOT = Path(__file__).resolve().parent / ".test_tmp"
+TEST_TEMP_ROOT = Path(tempfile.gettempdir()) / "mha_v2_test"
 
 
 @contextmanager

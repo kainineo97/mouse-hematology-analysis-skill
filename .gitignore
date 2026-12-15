@@ -1,6 +1,10 @@
 __pycache__/
 *.py[cod]
 .test_tmp/
+scripts/.test_tmp/
+.worktrees/
+*.tmp
+*.pyc
 .pytest_cache/
 .venv/
 venv/

@@ -1,36 +1,43 @@
-# GraphPad Prism 粘贴表
+# GraphPad Prism 粘贴表规范
 
-当用户要求“可直接复制到 GraphPad/Prism”时使用本规范。每个指标输出一张 XY 百分比表，不混合不同指标。
+当需要可直接复制到 GraphPad Prism（或供 `scripts/build_prism_project.py` 自动导入）的 XY 数据表时使用本规范。每个指标输出独立表格，不混合不同指标。
 
-## 表结构
+## 1. 文件集与时间单位
 
-- 第一列是 X，标题为 `Time (days)`；数据优先使用配置中的 `timepoints[].day`。若未提供可解析的数值，则使用该采集日期与基线采集日期的天数差。
-- 每个实验组是一个 Y 数据集。用户可用自然语言（例如“从左到右：PBS、XJ、PB2、CD34”）、配置中的 `group_order`，或单次运行参数 `--group-order "PBS,XJ,PB2,CD34"` 指定顺序。用户指定的顺序优先，且必须完整、不重复地列出登记表中的全部组；不得自动按字母排序，也不得沿用其他实验的顺序。
-- 用户未指定时，按初始动物登记表中组别首次出现的顺序，并在交付说明和 `run_manifest.json` 中报告实际顺序。命令行顺序覆盖配置顺序，但只影响本次运行。
-- 动物是并排重复子列，并按登记表顺序固定位置；同一动物在所有时间点保持同一列，便于重复测量连线和追踪。
-- 所有组使用相同的重复子列数，取最大组的初始动物数；较小分组尾部补空列。
-- 第一行在每个组块的首列写组名，其余子列留空；第二行写 `X` 和动物 ID；第三行起是数据。
-- 一个输入时间点只产生一行数据；多个时间点按配置顺序各产生一行，不拆成不同动物顺序的表。
+- 核心引擎 `scripts/analyze_hematology.py` 为每个指标输出 `graphpad_<metric>.tsv`（相对基线百分比，X 列默认为 `Time (days)`）。
+- 交付导出器 `scripts/export_deliverables.py` 在 `Prism/` 目录（及 `Prism_paste_tables.zip`）中为每个指标同时输出两套矩形 TSV 与 `使用说明.txt`：
+  - `<SHORT>_absolute.tsv`：经稀释校正后的绝对值；
+  - `<SHORT>_pct_baseline.tsv`（默认 `percent_of_baseline` 模式）或 `<SHORT>_delta_pct.tsv`（`percent_change` 模式）：相对基线百分比。
+- 通过 `--time-unit hours`（默认）或 `--time-unit days` 控制 X 列标题与刻度：
+  - `hours` 模式：首列标题 `Time (hours)`，由配置中的 `day × 24` 换算并清理浮点尾数（如 `0, 0.5, 2, 6, 12, 24, 48, 120`）；
+  - `days` 模式：首列标题 `Time (days)`，直接使用配置中的 `day`。
+  - 注意：多时间点在同一天采样（如 `0H / 0.5H / 2H / 6H / 12H`）时，`analysis_config.json` 中必须显式填写精确的以天为单位的 `day`（如 `0.5/24 = 0.020833333333333332`），避免按日期相减导致同日多个时间点折叠为同一个 X 值。
 
-示意：
+## 2. 矩形表结构
+
+- 第一列是数值型 X 时间列；每个实验组是一个 Y 数据集，从左到右严格按本次运行的有效 `group_order` 排列（优先级：命令行 `--group-order` > 配置 `group_order` > 初始登记表首次出现顺序）。不得按字母自动重排，也不得复用其他实验的组序。
+- 动物为组内并排重复子列，按初始登记表顺序固定位置；同一动物在所有时间点保持同一子列，便于重复测量追踪。
+- 所有组使用相同的重复子列宽（取最大组初始动物数）；较小分组尾部补空列，严禁 `rstrip` 裁剪行尾空列。
+- 第 1 行在每个组块首列写组名、其余子列留空；第 2 行写 `X` 与动物 ID；第 3 行起按配置顺序每个时间点占一行。
+
+示意（`hours` 模式，2 组不等宽，最大组宽 2）：
 
 ```text
-Time (days)  PBS             Drug
-X            10      11      20      21
-0            100.00  100.00  100.00  100.00
-1            95.24   65.38   177.14
-3            119.05  84.62
+Time (hours)	PBS		GroupA	
+X	10	11	20	
+0	100.00	100.00	100.00	
+2	95.24	65.38	177.14	
+24	119.05		84.62	
 ```
 
-## 数值与空白
+## 3. 数值与空白规则
 
-- 使用当前分析口径的百分比字段；若样本有稀释记录，先做 `corrected = raw × dilution_factor`，默认再计算 `%D0 = corrected_current / corrected_D0 × 100`。若用户选择相对变化率则使用基于校正值的 `delta_pct_D0`。
-- 默认口径下，有效 D0 显示 `100.00`；相对变化率口径下显示 `0.00`。
-- `DEAD`、`MISSING_SAMPLE`、`MISSING_METRIC`、`NON_NUMERIC`、`DUPLICATE_SAMPLE`、`POST_DEATH_DATA`、D0 缺失和 D0=0 均留空。不得写 0、`NA`、短横线或插补值。
-- TSV 百分比保留两位小数，使用句点作为小数点。
+- 所有百分比均在完成稀释校正（`corrected = raw × dilution_factor`，含基线校正）后计算，并按 `ROUND_HALF_UP` 保留两位小数（句点小数点）。
+- 默认 `percent_of_baseline` 口径下，有效基线显示 `100.00`；`percent_change` 口径下显示 `0.00`。
+- `DEAD`、`MISSING_SAMPLE`、`MISSING_METRIC`、`NON_NUMERIC`、`DUPLICATE_SAMPLE`、`POST_DEATH_DATA`、基线缺失及基线为 0（仅相对表）的位置保持**空白**，绝不写 `0`、`NA`、短横线或插补值。
+- 有效仪器读数为 `0` 时，在 `absolute` 表中如实保留 `0.00`。
 
-## 粘贴到 Prism
+## 4. 手动粘贴与自动导入
 
-在 Prism 新建 XY 表，选择“replicate values in side-by-side subcolumns”，Y 数据集数设为组数，重复子列数设为最大组初始动物数。将数据区从第一列 X 开始粘贴；前两行用于核对组名和动物子列。工作簿中的 `GraphPad <metric>` 表应保持相同矩形布局，不在数据块内加入额外说明。
-
-粘贴前必须核对第一行的组块顺序与用户要求一致；如登记表组名与指定顺序不一致、存在遗漏或重复，停止生成并向用户列出登记表中的实际组名。
+- **手动粘贴**：在 Prism 新建 XY 表，选择 `Enter replicate values in side-by-side subcolumns`，将重复子列数设为最大组动物数；核对前两行组名与动物编号后，从第 3 行数据区首列 X 开始粘贴，保留全部空位。
+- **自动导入本机 Prism 10/11**：可直接将 `Prism/` 目录交给 `scripts/build_prism_project.py` 自动构建 `.prism` 工程与 PNG 预览，详见 [Prism 自动化协议](prism-automation.md)。

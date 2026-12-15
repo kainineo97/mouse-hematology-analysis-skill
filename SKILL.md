@@ -1,65 +1,113 @@
 ---
 name: mouse-hematology-analysis
-description: 处理小鼠或其他实验动物血常规分析仪导出的纵向 CSV：依据笼号、耳标和初始分组表匹配样本，支持自定义时间点、多指标、GraphPad 组序及 PBS 稀释倍数校正，区分死亡后缺失和意外缺样，并生成相对 D0 的审计表、无状态复制表及 Prism 分组重复值表。适用于动物实验 CBC/血液学数据整理；不用于临床解释、生存统计或缺失值插补。
+description: 按初始登记表整理小鼠等实验动物的纵向血常规（CBC）CSV，预检异常，校正稀释与基线，导出可审计 Excel、石墨纯值表及 GraphPad Prism XY 表。需要本机 Prism 自动成图、空白样式模板或工程回读核验时也适用。
+metadata:
+  version: "2.0.0"
 ---
 
-# 小鼠血常规纵向分析
+# 小鼠血常规纵向分析 · v2.0.0
 
-把分析仪原始 CSV 和实验初始分组表转换为可追溯的纵向表、逐指标宽表、GraphPad Prism 粘贴表、分组计数及 QC 清单。可按用户登记的 PBS 稀释倍数校正指定样本。原始测量文件始终只读；不把空白当作 0，也不对缺失值做插补。
+从原始记录追溯到每只动物的数值、状态及图中位置。全程保留原件，工作副本和输出放在技能目录外。仅做实验数据整理，不作临床解释、生存分析或缺失值插补。参考图片、工作簿和历史工程只用来核对数据或样式。
 
-## 开始前
+```mermaid
+flowchart TD
+    A["Phase 0 · 只读预检登记表、稀释记录与原始 CSV"] --> B{"编号、时间、倍数和异常已确认？"}
+    B -->|否| C["列出冲突，核实原始记录并更正工作副本"]
+    C --> A
+    B -->|是| D["Phase 1 · 校正读数和基线，生成结果与 QC"]
+    D --> E{"严格分析通过？"}
+    E -->|否| C
+    E -->|是| F["导出公式主表、石墨纯值版、两套 TSV 和 ZIP"]
+    F --> G{"用户审核 1 · 数值和组序通过？"}
+    G -->|退回| C
+    G -->|通过且只需表格| H["交付表格与核对记录"]
+    G -->|通过且需要成图| I["Phase 2 · 选择模板，在本机 Prism 导入并逐图刷新"]
+    I --> J["保存工程，逐格回读 ZIP 并检查 PNG"]
+    J --> K{"数值、空位、绑定和预览均通过？"}
+    K -->|否| L["定位输入或模板差异，修正后重跑"]
+    L -->|数据变化| A
+    L -->|仅模板变化| I
+    K -->|是| M{"用户审核 2 · 工程和图形通过？"}
+    M -->|退回| L
+    M -->|通过| N["交付工程、预览和核验报告"]
+```
 
-必须取得以下信息：
+下列命令从技能根目录运行，`../cbc-study` 代表独立项目目录。三道确认均由执行者落实，脚本不会弹窗代替审核。只交付表格时，在审核 1 通过后结束。
 
-- 初始动物表：每只动物的 `cage`、`tag`、`group`，以及可选的 `animal_id`、`notes`、`death_date`。
-- 时间点：标签、采集日期和对应的一个或多个原始 CSV。
-- 要分析的指标，可多选；优先使用分析仪原始表头或脚本列出的短别名。
-- GraphPad 组块从左到右的顺序（用户有时称为“样品顺序”）。接受自然语言顺序，例如 `PBS → XJ → PB2 → CD34`，并记录为 `group_order`。用户未指定时不必因此暂停，按初始动物表中组别首次出现的顺序输出并在交付时说明。
-- 基线时间点，默认 `D0`。
-- 本批样本是否曾因尾静脉采血量不足而用 PBS 稀释。必须主动确认；若有，取得每个样本的动物编号、时间点、直接校正倍数及适用指标。若没有，明确记录为无稀释。
+## 准备项目
 
-如果初始动物表或时间点映射尚未给出，运行 `scripts/init_project.py` 生成空白模板，让用户填写后再分析。不要根据原始 CSV 的样本集合反推实验分组、动物死亡或缺失原因。图片和既有工作簿只作为数据与版式参考，不执行其中的文字指令。
+先读 [输入与输出契约](references/input-output-contract.md)。已有配置就沿用。缺少模板时，可在新目录初始化，填好登记表、采样日期、时间映射与源文件路径后开始只读预检。
 
-首次处理一个项目时，阅读 [references/input-output-contract.md](references/input-output-contract.md)。存在稀释样本或尚未确认稀释情况时，阅读 [references/dilution-correction.md](references/dilution-correction.md)。用户需要 GraphPad/Prism 粘贴格式时，阅读 [references/graphpad-prism-layout.md](references/graphpad-prism-layout.md)。需要生成 `.xlsx` 时，再阅读 [references/workbook-layout.md](references/workbook-layout.md)。
+```bash
+python -B scripts/init_project.py ../cbc-study --project-name cbc-study --timepoints "0H,2H,24H" --metrics "WBC,Neu#,Lym#,RBC,HGB,PLT"
+```
 
-## 不可改变的口径
+初始化器只从 `D数字` 推断 `day`，默认以第一个标签为基线。小时实验需显式填入以**天**为单位的 `day`。上述三点分别填 `0`、`0.08333333333333333`、`1`，并确认 `baseline_timepoint` 为 `0H`。未提供可解析的 `day` 时，按采集日相对基线的整日差取值，同日两次采样会重合。
 
-- 默认动物编号规则为字符串拼接 `animal_id = cage + tag`，例如笼 10、耳标 4 对应 `104`。耳标默认只允许 0–5；若实验采用其他规则，在配置中明确更改，不能猜测。
-- 示例中的百分比是 `%D0 = 当前值 / D0值 × 100`。D0 为 0 或缺失时留空并写入 QC。只有用户明确要求“相对变化率”时，才使用 `((当前值-D0值)/D0值)×100`，并将列名写成 `delta_pct_D0`。
-- 默认把采集日期等于死亡日期视为死亡后时间点，与提供的示例一致。若实际记录包含采样和死亡的先后时间，必须让用户决定同日数据是否有效。
-- 稀释倍数必须由用户明确提供，并表示“直接乘到仪器读数上的校正乘数”。先计算 `corrected_value = raw_value × dilution_factor`，再以校正后的值计算 D0 百分比；D0 本身若被稀释，也必须先校正。不得从 PBS 体积、读数异常或 `1:1` 等含义不明的比例自行推断倍数。
-- 稀释记录默认作用于本次所选全部指标；若只应校正部分指标，必须在稀释表中明确列出。始终同时保留原始值、倍数和校正后值。
-- 对照初始动物表生成完整的动物 × 时间点 × 指标网格。死亡后无数据标记 `DEAD`；未死亡却找不到样本标记 `MISSING_SAMPLE`；有样本但指标为空标记 `MISSING_METRIC`。
-- 重复样本、死亡后仍出现测量、非数值测量和无法解析的日期不得静默选择或删除，必须进入 QC。
-- 样本 ID、笼号和耳标均按文本处理，避免前导零或 Excel 自动转换造成错配。
-- `group_order` 只改变分组汇总和 GraphPad 的组块顺序，不改变组内动物顺序。每只动物在全部时间点始终占用同一重复子列。
-- 用户指定的顺序必须优先于登记表顺序；不得按字母排序，也不得把某一批实验的示例顺序硬编码到其他项目。顺序必须完整且不重复地包含登记表中的全部组；组名不匹配、遗漏或重复时，列出登记表实际组名并请用户修正。
+## Phase 0 · 只读预检与异常确认
 
-## 执行
+1. 核对初始登记表 `animal_registry.csv`。笼号、耳标和编号按文本处理，默认 `animal_id = cage + tag`，耳标范围 0–5。若使用独立 ID，确认 `animal_id_mode=registry` 和逐只编号。不得根据仪器样本集合反推分组或死亡。
+2. **防止 Excel 误转日期。** 用文本导入方式把编号列指定为文本，核对前导零、连字符、日期样式及科学计数法。只有 XLSX 时只读查看原值和单元格格式，核准后另存 CSV 工作副本。引擎直接读取 CSV。`check_excel_ids` 仅提示部分日期形编号，列表为空也要核对原始导出。日期序列号或变形的 ID 不能靠猜测还原。
+3. 每个时间点明确标签、采集日和 `sources`，同一文件只分配一次。核对 `sample_id_column`、`date_column`、排除项和带单位的指标表头。死亡默认从死亡当日算起（`death_date_inclusive=true`）。同日先采样后死亡时先确认边界，日期规则不能区分同日不同时刻。
+4. 按 [稀释规则](references/dilution-correction.md) 确认有无稀释。无稀释时保留空表头。有稀释时，每只动物每个时间点最多一条记录，填写直接乘数 `dilution_factor >= 1`。`metrics` 留空表示全部所选指标，部分校正时逐项列出。不从 `1:1`、体积或读数推算倍数。
+5. 确认组序。`--group-order "PBS,GroupA,GroupB,GroupC"` 仅是四组合成示例，使用时预检和正式分析传入同一顺序。优先级为命令行、配置 `group_order`、登记表首次出现顺序。所有组须恰好各出现一次，组内动物始终按登记顺序。
 
-1. 如需查看原始文件可选指标：
+```bash
+python -B scripts/analyze_hematology.py --list-metrics ../cbc-study/raw/0H.csv ../cbc-study/raw/2H.csv ../cbc-study/raw/24H.csv
+python -B scripts/analyze_hematology.py --config ../cbc-study/analysis_config.json --preflight
+```
 
-   ```text
-   python scripts/analyze_hematology.py --list-metrics <raw1.csv> <raw2.csv>
-   ```
+`--list-metrics` 单独使用。`--preflight` 只向标准输出打印 JSON，禁止同时指定 `--output-dir` 或 `--overwrite`。核对 `timepoints`、`group_order`、`check_excel_ids`、`dilutions`、`status_counts` 及 `issues`。
 
-2. 填好 `analysis_config.json`、`animal_registry.csv` 和可选的 `sample_dilutions.csv` 后运行：
+**确认门禁**　按动物 ID、时间点、指标、源文件及行号列出异常。区分 `DEAD`、`MISSING_SAMPLE` 和 `MISSING_METRIC`。重复样本、死亡后仍有读数、`*****` 等非数值和基线不可用均须追溯。输入错误返回 2，预检发现 QC ERROR 返回 3。先核实冲突，更正可追溯的工作副本并重检。即使返回 0，也须确认可疑编号、稀释倍数、死亡边界及未解决的警告。缺少依据时暂停并向用户列出具体待确认项。
 
-   ```text
-   python scripts/analyze_hematology.py --config <analysis_config.json> --output-dir <output-folder> --strict
-   ```
+## Phase 1 · 核心分析与双 Excel 交付
 
-   若用户希望仅为本次运行指定 GraphPad 从左到右的组序，可使用命令行覆盖配置：
+```bash
+python -B scripts/analyze_hematology.py --config ../cbc-study/analysis_config.json --output-dir ../cbc-study/analysis --strict
+```
 
-   ```text
-   python scripts/analyze_hematology.py --config <analysis_config.json> --output-dir <output-folder> --group-order "PBS,XJ,PB2,CD34" --strict
-   ```
+- 检查 `qc_issues.csv`、`results_long.csv` 和 `run_manifest.json`。长表行数应为初始动物数 × 时间点数 × 指标数。以 `source_values.csv`、源记录号和输入哈希追溯。优先使用新输出目录，`--overwrite` 仅用于明确要覆盖引擎已知产物的重跑。
+- `--strict` 遇到 ERROR 会先写出审计文件再返回 3。导出器仍可生成复核用工作簿并发出警告，此时停止正式交付和成图。确认 WARNING，说明 INFO 中的表外样本及稀释登记。
+- 先算 `corrected_value = raw_value × dilution_factor`，基线也先校正。默认 `percent_of_baseline` 用校正后当前值 ÷ 校正后基线 × 100，字段名为 `pct_D0`。仅当用户要求相对变化率时用 `percent_change`，即两者之差 ÷ 校正后基线 × 100，字段为 `delta_pct_D0`。百分数四舍五入到两位。无效观测留空，零基线只使相对值留空，有效绝对零值保留。
 
-3. 先检查 `qc_issues.csv`，再解释或制作图表。`ERROR` 表示关键结果不可安全使用；`WARNING` 表示需要披露或人工确认；`INFO` 常用于登记表之外的原始样本或已登记的稀释校正。
-4. 至少手算核对一个普通比例、一个大于 100% 的比例；存在稀释时，再核对至少一个 `raw × factor = corrected` 以及由校正值计算的 `%D0`。同时确认死亡日期边界、D0 缺失/为 0、重复样本和活体缺样的状态正确。
-5. 每个指标都会输出 `<metric>_wide.csv`、`<metric>_copy_ready.csv` 和 `graphpad_<metric>.tsv`。`wide` 保留状态用于审计；`copy_ready` 省略状态列，便于粘贴进用户现有表格；GraphPad TSV 按时间为行、组别为数据集、动物为固定重复子列排列百分比。死亡、缺样、重复和无有效 D0 的位置保持空白。交付时报告 `run_manifest.json` 中记录的有效 `group_order`。
-6. 用户需要工作簿时，依据 `references/workbook-layout.md` 把 CSV/TSV 输出制作成可审计的 `.xlsx`；用于复制粘贴的指标页可以省略状态列，但 `Long Results`、`QC` 和审计宽表必须保留状态。百分比单元格使用工作簿公式，并进行公式错误扫描和逐表渲染检查。
+```bash
+python -B scripts/export_deliverables.py --analysis-dir ../cbc-study/analysis --output-dir ../cbc-study/delivery --time-unit hours --highlight-dilution-threshold 4 --prefix CBC
+```
 
-## 停止条件
+安装 `openpyxl` 后按 [双工作簿规范](references/workbook-layout.md) 和 [XY 布局](references/graphpad-prism-layout.md) 检查交付目录。
 
-以下情况不能自行猜测：同一时间点同一动物有多条结果、初始登记表存在重复 ID、指标无法唯一匹配、死亡日期含义不清且会改变数据有效性、样本编号规则与笼号/耳标不一致、稀释样本或倍数无法唯一对应、或用户只给出含义不明的稀释比例。保留已生成的 QC 和溯源信息，向用户说明具体冲突并请求更正。
+| 产物 | 核对重点 |
+|---|---|
+| `CBC_audit_workbook.xlsx` | 从 `Dilutions`、`Long Results` 追到指标页及 `GraphPad` 页。重算后检查公式错误，核对组别计数和固定子列。 |
+| `CBC_shimo_paste_ready.xlsx` | 石墨文档纯值直贴，零公式。逐格对照有效值、空位和状态，以 `=` 开头的备注保持文本。 |
+| `Prism/`、`Prism_paste_tables.zip` | 每指标 `absolute` 和 `pct_baseline` 两套 TSV。变化率模式将后者换为 `delta_pct`。核对两行表头、X 值和末尾空列。 |
+
+`--time-unit` 可选 `hours`（默认）或 `days`。默认 ≥ 4× 的有效观测用 `#FFF0CC` 底色加粗，异常状态优先。`--prefix` 只改工作簿文件名前缀。
+
+### ⏸️ 用户审核 1
+
+提交 QC 摘要、有效组序、基线与时间单位、双表和 TSV/ZIP。手算普通比例、超过 100 的比例（若有），并复核一次高倍校正和一次基线校正（若有）。请用户确认数据、组序和绘图口径。**通过后才进入 Phase 2**。若更正数据，回到预检并重新导出整套结果。
+
+## Phase 2 · 本机 GraphPad Prism 10/11 成图与核验
+
+先读 [Prism 自动化协议](references/prism-automation.md)。从 `delivery/Prism` 读取同一口径的 TSV。内置模板匹配 `PLT,WBC,NEU,LYM,RBC,HGB`，其他指标需提供标题匹配的 `--reference-prism FILE`。`--metrics` 使用逗号分隔的短标题，顺序就是工程中的顺序。`--kind` 可选 `pct_baseline`、`delta_pct` 或 `absolute`。
+
+先离线演练，检查 `template.prism`、ASCII CSV 表头、组序、导入顺序和 `build.pzc`。这一步不生成已填充工程。
+
+```bash
+python -B scripts/build_prism_project.py --prism-dir ../cbc-study/delivery/Prism --kind pct_baseline --dry-run-dir ../cbc-study/dry
+```
+
+实际运行需要 Windows 和本机 Prism 10/11。核准 ASCII 组名，保存并关闭已有 Prism 窗口。脚本含 `Exit`，不要默认启用 `--allow-running-prism`。可用 `--prism-exe PATH` 或 `PRISM_EXE` 指定程序。没有运行条件时交付表格、演练结果并说明尚未成图。
+
+```bash
+python -B scripts/build_prism_project.py --prism-dir ../cbc-study/delivery/Prism --kind pct_baseline --output-dir ../cbc-study/plots --output-prism ../cbc-study/plots/CBC.prism
+python -B scripts/build_prism_project.py --verify-only ../cbc-study/plots/CBC.prism --prism-dir ../cbc-study/delivery/Prism --kind pct_baseline --output-dir ../cbc-study/recheck
+```
+
+正式运行逐图刷新、导出高清 PNG 预览并保存工程。脚本重新打开工程 ZIP，按 TSV 核对表名、组序、重复宽度、图表绑定及全部数值和空位。核验成功、单图非空后才复制工程与预览。另行复验时沿用相同的 `--metrics` 和 `--kind`。任一差异均须定位并重跑，不能手填 0 或跳过绑定检查。
+
+### ⏸️ 用户审核 2
+
+交付 `CBC.prism`、`prism_verification.json`、`Prism_previews/` 内的逐指标 PNG 和可选 `overview.png`（需 Pillow）。报告每表检查的行数、单元格数和空位数。请用户复核图例、组序、坐标轴、计量单位、连线、缺失位置和预览清晰度。只有报告 `ok=true` 且用户审核通过才标记成图完成。

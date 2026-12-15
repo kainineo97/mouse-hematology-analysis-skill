@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
-VERSION = "1.4.0"
+VERSION = "2.0.0"
 PCT_QUANTUM = Decimal("0.01")
 
 METRIC_ALIASES: "OrderedDict[str, str]" = OrderedDict(
@@ -1408,7 +1408,7 @@ def check_output_collisions(output_dir: Path, metrics: list[MetricSpec], overwri
 
 def run_analysis(
     config_path: Path,
-    output_dir: Path,
+    output_dir: Path | None,
     *,
     overwrite: bool,
     group_order_override: list[str] | None = None,
@@ -1449,6 +1449,21 @@ def run_analysis(
         dilutions,
         issues,
     )
+
+    if output_dir is None:
+        # Run the same matching and QC rules in memory, before any output is opened.
+        date_like = re.compile(r"\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}(?:[ T].*)?")
+        identifiers = {a.animal_id for a in animals} | {r["sample_id"] for r in source_values}
+        report = {
+            "group_order": group_order,
+            "timepoints": [{"label": tp.label, "day": tp.day,
+                            "collection_date": tp.collection_date.isoformat()} for tp in timepoints],
+            "check_excel_ids": sorted(i for i in identifiers if date_like.fullmatch(i)),
+            "dilutions": normalized_dilution_rows(dilutions),
+            "status_counts": Counter(r["status"] for r in results),
+            "issues": issues,
+        }
+        return report, sum(issue["severity"] == "ERROR" for issue in issues)
 
     output_dir = output_dir.expanduser().resolve()
     check_output_collisions(output_dir, metrics, overwrite)
@@ -1699,6 +1714,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="inspect metric-like columns without writing output",
     )
     parser.add_argument("--output-dir", type=Path, help="output directory for analysis mode")
+    parser.add_argument("--preflight", action="store_true",
+                        help="with --config, print read-only QC and dilution details without writing files")
     parser.add_argument(
         "--group-order",
         type=parse_group_order_option,
@@ -1724,6 +1741,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.preflight:
+            if not args.config or args.output_dir or args.overwrite:
+                raise UserInputError("--preflight needs --config and forbids output/overwrite options")
+            report, errors = run_analysis(
+                args.config, None, overwrite=False, group_order_override=args.group_order
+            )
+            print(json.dumps(report, ensure_ascii=False, default=format_csv_value, indent=2))
+            return 3 if errors else 0
         if args.list_metrics:
             if args.output_dir:
                 raise UserInputError("--output-dir is not used with --list-metrics")
